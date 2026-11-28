@@ -1,6 +1,17 @@
 # Changelog
 
-## [1.5.0](https://github.com/Elkon/herdr-web-browser/compare/v1.4.1...v1.5.0) (2026-11-28)
+## [1.5.1](https://github.com/Elkon/herdr-web-browser-annotation/compare/v1.5.0...v1.5.1) (2026-11-28)
+
+### Features
+
+* published as herdr-web-browser-annotation (repository, README and the name herdr shows); the plugin id, the `herdr-web-browser` command and its settings keep their names, so it stays a drop-in replacement for the original
+* **Browser: annotate page** action for the herdr terminal app
+
+### Bug Fixes
+
+* annotate: the toolbar stays on one line on narrower pages (the tool's hint moved to a tooltip); a wider note editor
+
+## [1.5.0](https://github.com/Elkon/herdr-web-browser-annotation/compare/v1.4.1...v1.5.0) (2026-11-28)
 
 First release of this fork.
 

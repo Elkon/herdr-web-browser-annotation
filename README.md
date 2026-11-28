@@ -1,8 +1,8 @@
-# herdr-web-browser
+# herdr-web-browser-annotation
 
-A web browser built into [herdr](https://herdr.dev). Pages open in a pane next to your coding agent, so you and your agent see the same page and can hand it to each other without leaving herdr.
+A web browser built into [herdr](https://herdr.dev), with an annotate mode for giving your coding agent visual feedback. Pages open in a pane next to your agent, so you and your agent see the same page and can hand it to each other without leaving herdr. Mark what's wrong on the page (elements, boxes, arrows, freehand drawing), write a note on each, and the agent gets your notes with screenshots.
 
-> This is a fork of [MattJColes/herdr-web-browser](https://github.com/MattJColes/herdr-web-browser). It adds an annotate mode with areas, arrows and freehand drawing; sends that are pasted into the agent for you to finish; and a smoother live view (pixel-precise mouse, gliding wheel, every mouse button, no rubber-band bounce). See the [changelog](CHANGELOG.md) for the details.
+> A fork of [MattJColes/herdr-web-browser](https://github.com/MattJColes/herdr-web-browser), and a drop-in replacement for it: the plugin id, the `herdr-web-browser` command, its settings and the agents' instructions keep their original names, so install one or the other, not both. On top of the original it adds the annotate mode with areas, arrows and freehand drawing; sends that are pasted into the agent for you to finish; and a smoother live view (pixel-precise mouse, gliding wheel, every mouse button, no rubber-band bounce). See the [changelog](CHANGELOG.md).
 
 ![An agent's terminal beside the browser, showing the page's console error and failed request](docs/screenshots/herdr-desktop.png)
 
@@ -26,9 +26,11 @@ Your dev server's links work too. Ctrl-click a `localhost`, `127.0.0.1` or LAN a
 
 ### Send screenshots and selections to your agent
 
-One click sends the agent a screenshot. A shortcut or Chrome's right-click menu sends the page text or your selection. The agent can also ask you to click an element on the page and gets back exactly which one you picked.
+One click sends the agent a screenshot. A shortcut or Chrome's right-click menu sends the page text or your selection. In herdr desktop on macOS, what you send is pasted into the agent's input without pressing Enter, so you can add a sentence of your own before sending it. The agent can also ask you to click an element on the page and gets back exactly which one you picked.
 
 ### Annotate the page for your agent
+
+![Annotating a page: a numbered box around the title, an arrow to a button and a freehand circle, each with a note](docs/screenshots/annotate.png)
 
 Click the pencil (✎) in the view, or press `Ctrl-A`. A toolbar appears on the page with four tools (or press their letter):
 
@@ -41,7 +43,7 @@ Click the pencil (✎) in the view, or press `Ctrl-A`. A toolbar appears on the 
 
 Each mark gets a number and a box to write a note in (Enter saves, Shift+Enter adds a line). `Ctrl/Cmd-Z` or ↶ undoes the last mark. Then press **Send** in the page, the pencil again, or `Ctrl-Enter`. Esc cancels.
 
-The agent gets one message with your notes in order, plus a screenshot showing every mark. In herdr desktop on macOS the message is pasted into the agent's input without being sent, and the agent is shown, so you can add to it and press Enter yourself (the same goes for page, selection and screenshot sends; `submit_sends = true` in config.toml sends at once, as before). Your clipboard's text is put back afterwards. Clicks while annotating mark the page instead of pressing it. In a Chrome window, the same mode is on the right-click menu (**Annotate elements for herdr agent…**) and `Alt+Shift+A`.
+The agent gets one message with your notes in order, plus a screenshot showing every mark and, for each box, a screenshot of just that area. Annotating works on any page, including ones with a strict Content-Security-Policy, and the page's own scripts can't see or change your notes. In herdr desktop on macOS the message is pasted into the agent's input without being sent, and the agent is shown, so you can add to it and press Enter yourself (the same goes for page, selection and screenshot sends; `submit_sends = true` in config.toml sends at once, as before). Your clipboard's text is put back afterwards. Clicks while annotating mark the page instead of pressing it. In a Chrome window, the same mode is on the right-click menu (**Annotate elements for herdr agent…**) and `Alt+Shift+A`.
 
 Agents on another machine (herdr desktop connected to a server with `hc machine add`) get the screenshot copied beside them with `hc put`, so they can open it there. That goes for plain screenshots too.
 
@@ -74,10 +76,11 @@ Windows 11 works, on x64 and, with a few limits, on ARM[^arm]:
 
 ## Install
 
-From GitHub, in the herdr terminal app (the [plugin marketplace](https://herdr.dev/plugins/) has the original):
+From GitHub, in the herdr terminal app (the [plugin marketplace](https://herdr.dev/plugins/) has the original, without annotations):
 
 ```sh
-herdr plugin install Elkon/herdr-web-browser   # builds it with cargo, so you need Rust
+herdr plugin uninstall herdr-web-browser                 # only if you have the original installed
+herdr plugin install Elkon/herdr-web-browser-annotation  # builds it with cargo, so you need Rust
 ```
 
 Each time herdr starts it runs `herdr-web-browser startup`, which puts the `herdr-web-browser` command on your PATH and runs `herdr-web-browser install-agents`. The first start also downloads Chrome for Testing in the background (`install-browser`) and, if herdr desktop is installed, runs `install-desktop`. All of them also appear as **Browser:** actions and are explained below. To keep your agents' instruction files as they are, set `install_agents = false` in [config.toml](#settings) before the first start.
@@ -85,8 +88,8 @@ Each time herdr starts it runs `herdr-web-browser startup`, which puts the `herd
 Or from source:
 
 ```sh
-git clone https://github.com/Elkon/herdr-web-browser
-cd herdr-web-browser
+git clone https://github.com/Elkon/herdr-web-browser-annotation
+cd herdr-web-browser-annotation
 cargo build --release
 ./target/release/herdr-web-browser install-cli       # only puts `herdr-web-browser` in ~/.local/bin (a copy on Windows, added to your PATH)
 herdr-web-browser install-browser                    # downloads Chrome for Testing (~200 MB) for it to use
@@ -117,7 +120,7 @@ This adds the browser's actions, status pane and agent picker to herdr.
 
 ## Update
 
-If you installed from the marketplace:
+If you installed with `herdr plugin install` (the plugin keeps its original id):
 
 ```sh
 herdr plugin update herdr-web-browser
@@ -126,7 +129,7 @@ herdr plugin update herdr-web-browser
 If you installed from source:
 
 ```sh
-cd herdr-web-browser
+cd herdr-web-browser-annotation
 git pull
 cargo build --release
 ```
@@ -185,7 +188,7 @@ Use herdr-web-browser to view and test web pages. Run `herdr-web-browser agent-h
 |---|---|
 | ← → ↻ | Back, forward, reload |
 | Address bar | Click it, type an address, press Enter. Esc cancels. Double-click selects a word, triple-click selects everything, and drag or Shift+arrows select part of it. |
-| Pencil | Annotate: mark elements, write a note on each, send them with a screenshot |
+| Pencil | Annotate: mark elements, boxes, arrows or drawings, write a note on each, send them with a screenshot (press again to send) |
 | Camera | Send a screenshot to the agent |
 | Window | Switch between a hidden browser (shown only in herdr) and a normal Chrome window |
 | Cog | Settings: set up agents, and sign in with your Google Chrome logins (see below) |
@@ -196,7 +199,7 @@ Mouse: the page gets every button (left, middle and, with herdr desktop's right-
 
 Keyboard shortcuts: `Ctrl-A` annotate (again: send), `Ctrl-L` address bar, `Ctrl-B`/`Ctrl-F` back/forward, `Ctrl-R` reload, `Ctrl-N`/`Ctrl-P` next/previous tab (the agent beside the view uses the tab you pick), `Ctrl-G` send page, `Ctrl-S` send selection, `Ctrl-X` screenshot, `Ctrl-E` window mode, `Ctrl-Q` close the view (the browser keeps running).
 
-Inside Chrome itself, right-click to send a selection, page, link or screenshot to your agent.
+Inside Chrome itself (the window button), right-click to send a selection, page, link or screenshot to your agent, or to annotate the page (`Alt+Shift+A`).
 
 ## Sign in with your Chrome logins
 
@@ -250,6 +253,8 @@ submit_sends = false          # herdr desktop on macOS: paste sends into the age
 - **The page is blurry in herdr desktop on Linux or Windows.** Set `scale` to your screen's scale (2 on a HiDPI screen, 1.5 for 150%). macOS detects it.
 - **Clicking Chrome in the Dock does nothing.** The browser is using your own Chrome. Run `herdr-web-browser install-browser`.
 - **"No Chrome found".** Run `herdr-web-browser install-browser`, or set `chrome_path`.
+- **A send went straight to the agent instead of being pasted.** Pasting needs the agent to have a pane in herdr desktop on macOS; without one (or elsewhere) the message is sent at once so it isn't lost. `submit_sends = true` always sends at once.
+- **Right-click opens herdr's menu instead of the page's.** herdr desktop keeps right-click for itself; set the Browser pane's right-click to go to the program (Shift+right-click still opens herdr's menu).
 - **Want a real window?** Click the window button, or run `herdr-web-browser mode headed`. Chrome only shows a window when you ask; anything that starts the browser by itself starts it hidden. On Windows the window opens behind the one you're using; click it in the taskbar.
 
 ## For agents
@@ -266,6 +271,7 @@ herdr-web-browser screenshot /tmp/page.png
 herdr-web-browser console                      # console output and errors, with stack traces
 herdr-web-browser network                      # requests and status codes, failures first
 herdr-web-browser pick --prompt "Which row?"   # the user clicks something; you get it back
+herdr-web-browser annotate                     # the user marks the page and writes notes; they arrive as a message
 ```
 
 `console` and `network` read what the browser's extension recorded since the page loaded; add `--clear` to start fresh before reproducing a bug.
@@ -278,6 +284,7 @@ herdr-web-browser pick --prompt "Which row?"   # the user clicks something; you 
 - Chrome's control port only accepts connections from your own machine.
 - Web pages can't send messages to your agent. Only you can, through the view, the right-click menu or herdr.
 - Anything sent to an agent is labelled as web content, so the agent knows not to follow instructions written on the page. So is `console` output, which the page itself can write.
+- Pasting a send into an agent goes through the clipboard for a moment; your clipboard's text is put back right after (an image on the clipboard isn't).
 
 ## Development
 
@@ -291,4 +298,4 @@ E2E_WINDOW=1 python3 tests/view_e2e.py   # also the window button (opens a real 
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+MIT. See [LICENSE](LICENSE). Based on [herdr-web-browser](https://github.com/MattJColes/herdr-web-browser) by Matt Coles.

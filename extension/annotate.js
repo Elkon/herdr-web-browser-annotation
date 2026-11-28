@@ -74,7 +74,7 @@
     button { border: 0; border-radius: 6px; padding: 5px 10px; cursor: pointer; background: #424a53; color: #fff; }
     button.primary { background: #1f883d; }
     button.primary:disabled { background: #424a53; color: #8c959f; cursor: default; }
-    .edit { position: fixed; width: 300px; background: #fff; color: #1f2328; border-radius: 8px; padding: 8px;
+    .edit { position: fixed; width: 340px; background: #fff; color: #1f2328; border-radius: 8px; padding: 8px;
             box-shadow: 0 6px 20px rgba(0,0,0,.35); pointer-events: auto; display: none; }
     .edit .head { font-weight: 600; margin-bottom: 6px; color: ${INK}; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     textarea { width: 100%; height: 72px; resize: vertical; border: 1px solid #d0d7de; border-radius: 6px; padding: 6px; color: #1f2328; background: #fff; }
@@ -103,7 +103,7 @@
     </div><span class="label"></span>
     <button class="undo" title="Undo (Ctrl/Cmd+Z)">↶</button><button class="primary send" disabled>Send</button><button class="cancel">Cancel</button></div>
   <div class="edit"><div class="head"></div><textarea placeholder="What should change here?"></textarea>
-    <div class="row"><span class="hint">Enter save · Shift+Enter new line</span><button class="del">Remove</button><button class="primary save">Save</button></div></div>`;
+    <div class="row"><span class="hint">Enter saves · Shift+Enter: new line</span><button class="del">Remove</button><button class="primary save">Save</button></div></div>`;
   const $ = (s) => root.querySelector(s);
   const hover = $(".hover"), marks = $(".marks"), bar = $(".bar"), label = $(".label"), sendBtn = $(".send");
   const ink = $("svg.ink"), shapes = $(".shapes");
@@ -133,7 +133,9 @@
   const HELP = { element: "click an element", area: "drag a box", arrow: "drag an arrow", draw: "draw freehand" };
   const relabel = () => {
     const n = items.length;
-    label.textContent = n ? `${n} note${n > 1 ? "s" : ""} · ${HELP[tool]}` : HELP[tool];
+    // Short, so the bar stays on one line; the tool's hint is in the label's tooltip.
+    label.textContent = n ? `${n} note${n > 1 ? "s" : ""}` : HELP[tool];
+    label.title = HELP[tool];
     sendBtn.disabled = n === 0;
     sendBtn.textContent = n ? `Send ${n}` : "Send";
     items.forEach((it, i) => (it.badge.textContent = String(i + 1)));
@@ -169,7 +171,7 @@
     raf = requestAnimationFrame(tick);
   };
   const placeEditor = (r) => {
-    const w = 300, h = edit.offsetHeight || 150;
+    const w = 340, h = edit.offsetHeight || 150;
     let top = r.bottom + 8;
     if (top + h > innerHeight - 4) top = Math.max(4, r.top - h - 8);
     if (top + h > innerHeight - 4) top = Math.max(4, innerHeight - h - 4);
