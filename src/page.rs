@@ -109,6 +109,15 @@ pub fn resolve(cfg: &Config, tab: Option<usize>, create: bool) -> R<Page> {
     Ok(Page { cdp: c, tab: chosen, session })
 }
 
+/// A new connection attached to the tab with this target id.
+pub fn attach(cfg: &Config, id: &str) -> R<Page> {
+    let mut c = Cdp::connect(&chrome::ensure(cfg)?)?;
+    let tab = page_targets(&mut c)?.into_iter().find(|t| t.id == id).ok_or("the browser tab is gone")?;
+    let r = c.call("Target.attachToTarget", json!({ "targetId": tab.id, "flatten": true }), None)?;
+    let session = r["sessionId"].as_str().ok_or("attachToTarget returned no session")?.to_string();
+    Ok(Page { cdp: c, tab, session })
+}
+
 /// The tab with focus, else a visible one, else the first.
 fn focused_tab(c: &mut Cdp, tabs: &[Tab]) -> R<Tab> {
     if tabs.is_empty() {
@@ -156,6 +165,27 @@ impl Page {
     fn call(&mut self, method: &str, params: Value) -> R<Value> {
         let sid = self.session.clone();
         self.cdp.call(method, params, Some(&sid))
+    }
+
+    /// For a page a person scrolls in the live view: no rubber-band bounce past the top or
+    /// bottom, of the page or of any panel in it that scrolls on its own (an app's sidebar).
+    /// The cost: a panel scrolled to its end no longer hands the wheel on to the page. Chrome on macOS plays it for the view's wheel events as if from a trackpad, and
+    /// no Chrome flag turns it off; `overscroll-behavior: none` does. A constructed stylesheet,
+    /// so a strict CSP (style-src 'self') can't block it; added in an isolated world, on every
+    /// page this session loads from now on and on the one already open.
+    pub fn no_overscroll(&mut self) -> R<()> {
+        const JS: &str = "if (!globalThis.__hbNoBounce) { globalThis.__hbNoBounce = 1; \
+            const s = new CSSStyleSheet(); s.replaceSync('*, html, body { overscroll-behavior: none !important; }'); \
+            document.adoptedStyleSheets = [...document.adoptedStyleSheets, s]; }";
+        // Without Page.enable, Chrome accepts the script but never runs it on new documents.
+        self.call("Page.enable", json!({}))?;
+        self.call("Page.addScriptToEvaluateOnNewDocument", json!({ "source": JS, "worldName": "herdr-view" }))?;
+        let tree = self.call("Page.getFrameTree", json!({}))?;
+        if let Some(frame) = tree.pointer("/frameTree/frame/id").and_then(Value::as_str) {
+            let w = self.call("Page.createIsolatedWorld", json!({ "frameId": frame, "worldName": "herdr-view" }))?;
+            self.call("Runtime.evaluate", json!({ "expression": JS, "contextId": w["executionContextId"] }))?;
+        }
+        Ok(())
     }
 
     /// Wait for `document.readyState == "complete"`, tolerating context swaps mid-navigation.
@@ -215,7 +245,7 @@ impl Page {
     /// Headed tabs share a window, so a pane's tab is usually a hidden background tab:
     /// hidden pages don't paint and Chrome drops synthetic input to them. Headless tabs
     /// each have their own window and stay visible, so leave those alone.
-    fn front_if_headed(&mut self) -> R<()> {
+    pub(crate) fn front_if_headed(&mut self) -> R<()> {
         if state::load()?.mode != Some(state::Mode::Headless) {
             self.activate()?;
         }

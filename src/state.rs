@@ -65,7 +65,7 @@ pub fn profile_dir() -> PathBuf {
     state_dir().join("profile")
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
     pub default_agent: Option<String>,
@@ -80,6 +80,13 @@ pub struct Config {
     /// Live view in herdr desktop: the screen's scale (2 on a HiDPI screen), when it isn't
     /// detected (Linux).
     pub scale: Option<f64>,
+    /// Live view: frame pixels per page pixel (CSS px), at most the screen's scale. Below 2 on
+    /// a Retina screen the page is a little softer, but each frame is far smaller to make,
+    /// send and draw, so scrolling and 3D stay smooth. Default: the screen's scale.
+    pub view_resolution: Option<f64>,
+    /// `true`: what you send from the browser is submitted to the agent at once. Default
+    /// (herdr desktop on macOS): it's pasted into the agent's input for you to add to and send.
+    pub submit_sends: Option<bool>,
     /// `false`: herdr's startup step leaves agent instructions alone (no install-agents).
     pub install_agents: Option<bool>,
 }

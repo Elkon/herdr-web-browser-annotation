@@ -177,11 +177,48 @@ pub fn agents(host: Host) -> R<(Vec<Agent>, Option<String>)> {
     }
 }
 
-pub fn prompt(host: Host, target: &str, text: &str) -> R<()> {
+/// Put `text` in `target`'s input. With `submit` it is sent (pasted, then Enter); without,
+/// on herdr desktop for macOS it is only pasted and the agent shown, so the person can add to
+/// it and press Enter themselves. Returns whether it was submitted.
+pub fn prompt(host: Host, target: &str, text: &str, submit: bool) -> R<bool> {
     match host {
-        Host::Tui => herdr(&["agent", "prompt", target, text]).map(drop),
-        Host::Desktop => run("hc", &["send", target, text]).map(drop),
+        Host::Tui => herdr(&["agent", "prompt", target, text]).map(|_| true),
+        Host::Desktop if !submit && cfg!(target_os = "macos") => match paste_only(target, text) {
+            Ok(()) => Ok(false),
+            // Not shown anywhere (no pane): deliver it rather than lose it.
+            Err(_) => run("hc", &["send", target, text]).map(|_| true),
+        },
+        Host::Desktop => run("hc", &["send", target, text]).map(|_| true),
     }
+}
+
+/// Paste without Enter: hc can only send (paste + Enter), so go through Herdr.app, which
+/// pastes the clipboard into the focused terminal (bracketed, so lines stay one message).
+/// The person's clipboard text comes back afterwards.
+fn paste_only(target: &str, text: &str) -> R<()> {
+    let arg = serde_json::json!({ "terminal": target }).to_string();
+    // Show it first (another space or tab); plain terminals aren't agents, so this may fail.
+    drop(run("herdr-app", &["do", "agent.focus", &arg]));
+    run("herdr-app", &["do", "pane.focus", &arg])?;
+    let saved = Command::new("pbpaste").output().ok().filter(|o| o.status.success() && !o.stdout.is_empty()).map(|o| o.stdout);
+    pbcopy(text.as_bytes())?;
+    let pasted = run("herdr-app", &["do", "terminal.paste"]);
+    // Herdr reads the clipboard asynchronously; give it a moment before restoring.
+    sleep(Duration::from_millis(400));
+    if let Some(old) = saved {
+        drop(pbcopy(&old));
+    }
+    pasted.map(drop)
+}
+
+fn pbcopy(bytes: &[u8]) -> R<()> {
+    use std::io::Write;
+    let mut child = Command::new("pbcopy").stdin(Stdio::piped()).spawn().map_err(|e| format!("cannot run pbcopy: {e}"))?;
+    child.stdin.take().expect("piped").write_all(bytes)?;
+    if !child.wait()?.success() {
+        return Err("pbcopy failed".into());
+    }
+    Ok(())
 }
 
 /// Best effort: a failed notification never fails the send it reports.

@@ -2,6 +2,8 @@
 
 A web browser built into [herdr](https://herdr.dev). Pages open in a pane next to your coding agent, so you and your agent see the same page and can hand it to each other without leaving herdr.
 
+> This is a fork of [MattJColes/herdr-web-browser](https://github.com/MattJColes/herdr-web-browser). It adds an annotate mode with areas, arrows and freehand drawing; sends that are pasted into the agent for you to finish; and a smoother live view (pixel-precise mouse, gliding wheel, every mouse button, no rubber-band bounce). See the [changelog](CHANGELOG.md) for the details.
+
 ![An agent's terminal beside the browser, showing the page's console error and failed request](docs/screenshots/herdr-desktop.png)
 
 ## What it does
@@ -25,6 +27,23 @@ Your dev server's links work too. Ctrl-click a `localhost`, `127.0.0.1` or LAN a
 ### Send screenshots and selections to your agent
 
 One click sends the agent a screenshot. A shortcut or Chrome's right-click menu sends the page text or your selection. The agent can also ask you to click an element on the page and gets back exactly which one you picked.
+
+### Annotate the page for your agent
+
+Click the pencil (✎) in the view, or press `Ctrl-A`. A toolbar appears on the page with four tools (or press their letter):
+
+| Tool | Key | What you do | What the agent gets |
+|---|---|---|---|
+| Element | `E` | click any element | its tag, selector, text and position |
+| Area | `R` | drag a box | the box's position, the element at its center, and a screenshot of just that area |
+| Arrow | `A` | drag from where to where | the arrow and the element its head points at |
+| Draw | `D` | draw freehand | where you drew; click its number to add a note |
+
+Each mark gets a number and a box to write a note in (Enter saves, Shift+Enter adds a line). `Ctrl/Cmd-Z` or ↶ undoes the last mark. Then press **Send** in the page, the pencil again, or `Ctrl-Enter`. Esc cancels.
+
+The agent gets one message with your notes in order, plus a screenshot showing every mark. In herdr desktop on macOS the message is pasted into the agent's input without being sent, and the agent is shown, so you can add to it and press Enter yourself (the same goes for page, selection and screenshot sends; `submit_sends = true` in config.toml sends at once, as before). Your clipboard's text is put back afterwards. Clicks while annotating mark the page instead of pressing it. In a Chrome window, the same mode is on the right-click menu (**Annotate elements for herdr agent…**) and `Alt+Shift+A`.
+
+Agents on another machine (herdr desktop connected to a server with `hc machine add`) get the screenshot copied beside them with `hc put`, so they can open it there. That goes for plain screenshots too.
 
 ### Import logins (cookies) from Chrome
 
@@ -55,10 +74,10 @@ Windows 11 works, on x64 and, with a few limits, on ARM[^arm]:
 
 ## Install
 
-From herdr's [plugin marketplace](https://herdr.dev/plugins/), in the herdr terminal app:
+From GitHub, in the herdr terminal app (the [plugin marketplace](https://herdr.dev/plugins/) has the original):
 
 ```sh
-herdr plugin install MattJColes/herdr-web-browser   # builds it with cargo, so you need Rust
+herdr plugin install Elkon/herdr-web-browser   # builds it with cargo, so you need Rust
 ```
 
 Each time herdr starts it runs `herdr-web-browser startup`, which puts the `herdr-web-browser` command on your PATH and runs `herdr-web-browser install-agents`. The first start also downloads Chrome for Testing in the background (`install-browser`) and, if herdr desktop is installed, runs `install-desktop`. All of them also appear as **Browser:** actions and are explained below. To keep your agents' instruction files as they are, set `install_agents = false` in [config.toml](#settings) before the first start.
@@ -66,7 +85,7 @@ Each time herdr starts it runs `herdr-web-browser startup`, which puts the `herd
 Or from source:
 
 ```sh
-git clone https://github.com/MattJColes/herdr-web-browser
+git clone https://github.com/Elkon/herdr-web-browser
 cd herdr-web-browser
 cargo build --release
 ./target/release/herdr-web-browser install-cli       # only puts `herdr-web-browser` in ~/.local/bin (a copy on Windows, added to your PATH)
@@ -166,13 +185,16 @@ Use herdr-web-browser to view and test web pages. Run `herdr-web-browser agent-h
 |---|---|
 | ← → ↻ | Back, forward, reload |
 | Address bar | Click it, type an address, press Enter. Esc cancels. Double-click selects a word, triple-click selects everything, and drag or Shift+arrows select part of it. |
+| Pencil | Annotate: mark elements, write a note on each, send them with a screenshot |
 | Camera | Send a screenshot to the agent |
 | Window | Switch between a hidden browser (shown only in herdr) and a normal Chrome window |
 | Cog | Settings: set up agents, and sign in with your Google Chrome logins (see below) |
 
 Hover over a button and its name shows in the address bar, which also shows messages such as "sent screenshot" for a few seconds.
 
-Keyboard shortcuts: `Ctrl-L` address bar, `Ctrl-B`/`Ctrl-F` back/forward, `Ctrl-R` reload, `Ctrl-N`/`Ctrl-P` next/previous tab (the agent beside the view uses the tab you pick), `Ctrl-G` send page, `Ctrl-S` send selection, `Ctrl-X` screenshot, `Ctrl-E` window mode, `Ctrl-Q` close the view (the browser keeps running).
+Mouse: the page gets every button (left, middle and, with herdr desktop's right-click set to go to the program, right), drags, hover and the wheel, with Shift/Ctrl/Alt/Cmd held. In herdr desktop the pointer is tracked to the pixel. A wheel notch glides over ~150 ms instead of jumping, so pages scroll and 3D views zoom smoothly; pages don't bounce past their ends.
+
+Keyboard shortcuts: `Ctrl-A` annotate (again: send), `Ctrl-L` address bar, `Ctrl-B`/`Ctrl-F` back/forward, `Ctrl-R` reload, `Ctrl-N`/`Ctrl-P` next/previous tab (the agent beside the view uses the tab you pick), `Ctrl-G` send page, `Ctrl-S` send selection, `Ctrl-X` screenshot, `Ctrl-E` window mode, `Ctrl-Q` close the view (the browser keeps running).
 
 Inside Chrome itself, right-click to send a selection, page, link or screenshot to your agent.
 
@@ -215,12 +237,15 @@ view_renderer = "blocks"      # if the view stays blank in your terminal ("kitty
 cell_aspect = 2.6             # if the page looks stretched
 scale = 2                     # herdr desktop on Linux or Windows: your screen's scale, if it isn't 1
 install_agents = false        # herdr's startup leaves your agents' instruction files alone
+view_resolution = 1.5         # live view frame pixels per page pixel (default: the screen's scale); lower is smoother
+submit_sends = false          # herdr desktop on macOS: paste sends into the agent's input for you to finish (true: send at once)
 ```
 
 ## Troubleshooting
 
 - **The view is blank.** Your terminal may not support images. Set `view_renderer = "blocks"` for a low-resolution fallback, or use herdr desktop, Ghostty, kitty or WezTerm.
 - **The view is drawn in blocks on Windows.** See [On Windows](#on-windows). In Windows Terminal it uses octant characters (2x4 pixels a cell); if they show as boxes, set `view_renderer = "blocks"`. If your terminal does show Kitty images, set `view_renderer = "kitty"`.
+- **The view is slow or jerky** (big panes, 3D, video). Set `view_resolution = 1.5` (or 1): each frame has far fewer pixels to make and send. For full speed, click the window button and use the real Chrome window.
 - **The page looks stretched.** Set `cell_aspect` to your terminal's cell height divided by its width (about 2.6 for herdr desktop's default font on macOS, 2.25 on Linux).
 - **The page is blurry in herdr desktop on Linux or Windows.** Set `scale` to your screen's scale (2 on a HiDPI screen, 1.5 for 150%). macOS detects it.
 - **Clicking Chrome in the Dock does nothing.** The browser is using your own Chrome. Run `herdr-web-browser install-browser`.

@@ -18,8 +18,16 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
 
 enum Msg {
-    Frame { data: String, w: f64, h: f64 },
+    Frame {
+        data: String,
+        w: f64,
+        h: f64,
+    },
     Gone(String),
+    /// An annotation finished: its status line.
+    Annotated(String),
+    /// Keyboard and mouse, read on their own thread so frames never wait for input.
+    Input(Event),
 }
 
 /// What a stream shows: the page's emulated viewport (CSS px, headless only) and the
@@ -95,6 +103,74 @@ fn stream(url: String, target: String, size: StreamSize, headless: bool, tx: Sen
     if let Err(e) = run() {
         let _ = tx.send(Msg::Gone(e.to_string()));
     }
+}
+
+/// Dev benchmark: screencast `url` at a pane-like size while dragging across the page
+/// (rotates a 3D view, else selects), and run each frame through `KittyStream`.
+pub fn bench_stream(cfg: &Config, url: &str, viewport: (u32, u32), dpr: f64, secs: u64, format: &str, quality: u32) -> R<()> {
+    let ep = chrome::ensure(cfg)?;
+    let mut c = Cdp::connect(&ep)?;
+    let id = page::create_tab(&mut c, url)?;
+    let r = c.call("Target.attachToTarget", json!({ "targetId": id, "flatten": true }), None)?;
+    let sid = r["sessionId"].as_str().ok_or("no session")?.to_string();
+    c.call(
+        "Emulation.setDeviceMetricsOverride",
+        json!({ "width": viewport.0, "height": viewport.1, "deviceScaleFactor": dpr, "mobile": false }),
+        Some(&sid),
+    )?;
+    std::thread::sleep(Duration::from_secs(4));
+    let (mw, mh) = ((viewport.0 as f64 * dpr) as u32, (viewport.1 as f64 * dpr) as u32);
+    c.call("Page.startScreencast", json!({ "format": format, "quality": quality, "maxWidth": mw, "maxHeight": mh, "everyNthFrame": 1 }), Some(&sid))?;
+    let (cx, cy) = (viewport.0 as f64 * 0.7, viewport.1 as f64 * 0.55);
+    c.send(
+        "Input.dispatchMouseEvent",
+        json!({ "type": "mousePressed", "x": cx, "y": cy, "button": "left", "buttons": 1, "clickCount": 1 }),
+        Some(&sid),
+    )?;
+    let mut ks = render::KittyStream::default();
+    let (start, mut last_move, mut step) = (Instant::now(), Instant::now(), 0u32);
+    let (mut frames, mut in_bytes, mut out_bytes, mut work, mut max_out) = (0u32, 0usize, 0usize, Duration::ZERO, 0usize);
+    while start.elapsed() < Duration::from_secs(secs) {
+        if last_move.elapsed() >= Duration::from_millis(16) {
+            last_move = Instant::now();
+            step += 1;
+            let x = cx + ((step as f64) / 20.0).sin() * 200.0;
+            c.send("Input.dispatchMouseEvent", json!({ "type": "mouseMoved", "x": x, "y": cy, "button": "left", "buttons": 1 }), Some(&sid))?;
+        }
+        let Some(m) = c.next_message(Duration::from_millis(5))? else { continue };
+        if m["method"] != "Page.screencastFrame" {
+            continue;
+        }
+        let p = &m["params"];
+        c.send("Page.screencastFrameAck", json!({ "sessionId": p["sessionId"] }), Some(&sid))?;
+        let data = p["data"].as_str().unwrap_or_default();
+        let t = Instant::now();
+        let mut out = Vec::new();
+        ks.draw(&mut out, data, 100, 60, frames == 0)?;
+        work += t.elapsed();
+        frames += 1;
+        in_bytes += data.len();
+        out_bytes += out.len();
+        max_out = max_out.max(out.len());
+    }
+    c.send(
+        "Input.dispatchMouseEvent",
+        json!({ "type": "mouseReleased", "x": cx, "y": cy, "button": "left", "buttons": 0, "clickCount": 1 }),
+        Some(&sid),
+    )?;
+    let _ = c.call("Target.closeTarget", json!({ "targetId": id }), None);
+    let s = start.elapsed().as_secs_f64();
+    let n = frames.max(1) as f64;
+    println!(
+        "{format} q{quality} {mw}x{mh}: {frames} frames in {s:.1}s = {:.1} fps from Chrome | in {:.0} KB/frame | encode {:.1} ms/frame | out {:.0} KB/frame (max {:.0} KB) = {:.1} MB/s to the terminal",
+        n / s,
+        in_bytes as f64 / n / 1024.0,
+        work.as_secs_f64() * 1000.0 / n,
+        out_bytes as f64 / n / 1024.0,
+        max_out as f64 / 1024.0,
+        out_bytes as f64 / s / 1e6
+    );
+    Ok(())
 }
 
 /// Address-bar editing. Starts with the whole URL selected, like a browser:
@@ -257,9 +333,23 @@ enum Out {
 /// double-buffer flip so a dropped frame can't make the next one replace the visible image.
 fn spawn_writer() -> (Sender<Out>, std::thread::JoinHandle<()>) {
     let (tx, rx) = mpsc::channel::<Out>();
+    let (bytes_tx, bytes_rx) = mpsc::sync_channel::<Vec<u8>>(1);
+    let writer = std::thread::spawn(move || {
+        let mut so = stdout().lock();
+        for buf in bytes_rx {
+            if so.write_all(&buf).and_then(|_| so.flush()).is_err() {
+                return;
+            }
+        }
+    });
     let handle = std::thread::spawn(move || {
+        let _writer = JoinOnDrop(Some(writer));
         let mut flip = false;
         let mut raw_frames = render::KittyStream::default();
+        // Dev: `touch <state dir>/perf` to log the frame pipeline once a second to perf.log.
+        let perf_on = state::state_dir().join("perf").exists();
+        let (mut p_t, mut p_frames, mut p_drawn, mut p_bytes, mut p_enc, mut p_write) =
+            (Instant::now(), 0u32, 0u32, 0usize, Duration::ZERO, Duration::ZERO);
         while let Ok(first) = rx.recv() {
             let mut batch = vec![first];
             batch.extend(rx.try_iter());
@@ -271,6 +361,9 @@ fn spawn_writer() -> (Sender<Out>, std::thread::JoinHandle<()>) {
                 match item {
                     Out::Bytes(b) => buf.extend_from_slice(&b),
                     Out::Frame { pre, b64, cols, img_cols, rows, renderer, raw, full } if Some(i) == newest => {
+                        p_frames += 1;
+                        p_drawn += 1;
+                        let t_enc = Instant::now();
                         buf.extend_from_slice(SYNC_ON.as_bytes());
                         buf.extend_from_slice(&pre);
                         let drawn = match renderer {
@@ -287,25 +380,71 @@ fn spawn_writer() -> (Sender<Out>, std::thread::JoinHandle<()>) {
                             buf.extend_from_slice(b"\x1b[0m");
                         }
                         buf.extend_from_slice(SYNC_OFF.as_bytes());
+                        p_enc += t_enc.elapsed();
                     }
-                    Out::Frame { .. } => {} // superseded by a newer frame
+                    Out::Frame { .. } => p_frames += 1, // superseded by a newer frame
                 }
             }
-            let mut so = stdout().lock();
-            if so.write_all(&buf).and_then(|_| so.flush()).is_err() {
+            // Hand the bytes to the writer and go back for the next frame: making a frame and
+            // writing the last one overlap. A full slot (writer still busy) makes this wait,
+            // and the frames that pile up meanwhile are batched above, so only the newest is made.
+            let t_write = Instant::now();
+            p_bytes += buf.len();
+            if bytes_tx.send(buf).is_err() {
                 return;
+            }
+            p_write += t_write.elapsed();
+            if perf_on && p_t.elapsed() >= Duration::from_secs(1) {
+                let s = p_t.elapsed().as_secs_f64();
+                let line = format!(
+                    "{:.0} frames/s in, {:.0} drawn/s, {:.1} MB/s out, encode {:.0}%, waiting on the writer {:.0}% of the time\n",
+                    p_frames as f64 / s,
+                    p_drawn as f64 / s,
+                    p_bytes as f64 / s / 1e6,
+                    p_enc.as_secs_f64() / s * 100.0,
+                    p_write.as_secs_f64() / s * 100.0
+                );
+                use std::io::Write as _;
+                if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(state::state_dir().join("perf.log")) {
+                    let _ = f.write_all(line.as_bytes());
+                }
+                (p_t, p_frames, p_drawn, p_bytes, p_enc, p_write) = (Instant::now(), 0, 0, 0, Duration::ZERO, Duration::ZERO);
             }
         }
     });
     (tx, handle)
 }
 
+/// Joins the writer when the encoder ends (after dropping its sender), so every byte is out
+/// before the terminal is restored.
+struct JoinOnDrop(Option<std::thread::JoinHandle<()>>);
+
+impl Drop for JoinOnDrop {
+    fn drop(&mut self) {
+        if let Some(h) = self.0.take() {
+            let _ = h.join();
+        }
+    }
+}
+
 struct Term;
+
+/// Mouse reports in pixels (mode 1016). herdr desktop (libghostty) supports it, in device
+/// pixels like its `CSI 14 t` answer; elsewhere a terminal that ignores the mode would send
+/// cells that we'd read as pixels, so it stays off.
+fn pixel_mouse() -> bool {
+    std::env::var_os("HC_TERMINAL_ID").is_some() && std::env::var_os("HERDR_WEB_BROWSER_CELL_MOUSE").is_none()
+}
 
 impl Term {
     fn enter() -> R<Term> {
         terminal::enable_raw_mode()?;
         execute!(stdout(), terminal::EnterAlternateScreen, cursor::Hide, event::EnableMouseCapture)?;
+        if pixel_mouse() {
+            // SGR-Pixels: the same reports, in pixels instead of cells.
+            write!(stdout(), "\x1b[?1016h")?;
+            stdout().flush()?;
+        }
         Ok(Term)
     }
 }
@@ -317,6 +456,7 @@ impl Drop for Term {
         for id in chrome_ids() {
             let _ = write!(out, "\x1b_Ga=d,d=I,i={id},q=2\x1b\\");
         }
+        let _ = write!(out, "\x1b[?1016l");
         let _ = execute!(out, event::DisableMouseCapture, cursor::Show, terminal::LeaveAlternateScreen);
         let _ = terminal::disable_raw_mode();
     }
@@ -419,6 +559,7 @@ enum Act {
     TabNext,
     SendPage,
     SendSelection,
+    Annotate,
     Screenshot,
     Mode,
     Settings,
@@ -547,6 +688,8 @@ struct View {
     /// ponytail: herdr desktop only, the one terminal where Kitty frame edits are verified;
     /// probe with `a=q` before enabling it for kitty/Ghostty/WezTerm.
     raw_frames: bool,
+    /// Mouse reports arrive in device pixels, not cells: see `pixel_mouse`.
+    pixel_mouse: bool,
     owner: Option<String>,
     /// Tab shown when there is no owner.
     tab: Option<String>,
@@ -570,7 +713,14 @@ struct View {
     hits: Vec<Hit>,
     hover: Option<(u16, u16)>,
     /// Wheel events gathered from one input batch: (x, y, deltaY).
-    wheel: Option<(f64, f64, f64)>,
+    /// Scrolling still to hand to the page, a little each frame, so a wheel notch glides
+    /// (and zooms in 3D apps) instead of jumping.
+    wheel: Option<Wheel>,
+    /// Mouse buttons held on the page, as CDP's bit mask (left 1, right 2, middle 4).
+    held: u8,
+    /// The latest pointer move not yet sent (x, y, buttons): a fast drag becomes one move
+    /// per batch of input instead of a queue of them.
+    pending_move: Option<(f64, f64, u8, &'static str, u8)>,
     url: String,
     title: String,
     tabs: (usize, usize),
@@ -580,6 +730,46 @@ struct View {
     url_input: Option<UrlEdit>,
     /// When, where, and the click count (1-3) of the last left press.
     last_click: (Instant, u16, u16, u8),
+    /// A running annotation: tells it to send early.
+    annotating: Option<Sender<crate::annotate::Ctl>>,
+}
+
+/// Page pixels one wheel notch (one terminal scroll report) scrolls, like Chrome's own 100.
+const WHEEL_NOTCH: f64 = 100.0;
+/// How often pending scroll is handed on: about 60 a second.
+const WHEEL_FRAME: Duration = Duration::from_millis(16);
+
+struct Wheel {
+    x: f64,
+    y: f64,
+    dx: f64,
+    dy: f64,
+    mods: u8,
+    last: Instant,
+}
+
+fn button_bit(b: MouseButton) -> u8 {
+    match b {
+        MouseButton::Left => 1,
+        MouseButton::Right => 2,
+        MouseButton::Middle => 4,
+    }
+}
+
+fn button_name(b: MouseButton) -> &'static str {
+    match b {
+        MouseButton::Left => "left",
+        MouseButton::Right => "right",
+        MouseButton::Middle => "middle",
+    }
+}
+
+/// CDP's modifier bits: Alt 1, Ctrl 2, Meta 4, Shift 8.
+fn cdp_modifiers(m: KeyModifiers) -> u8 {
+    u8::from(m.contains(KeyModifiers::ALT))
+        | u8::from(m.contains(KeyModifiers::CONTROL)) << 1
+        | u8::from(m.contains(KeyModifiers::SUPER) || m.contains(KeyModifiers::META)) << 2
+        | u8::from(m.contains(KeyModifiers::SHIFT)) << 3
 }
 
 impl View {
@@ -610,7 +800,9 @@ impl View {
             }
             _ => None,
         };
-        let p = page::resolve(&self.cfg, tab_n, self.owner.is_some())?;
+        let mut p = page::resolve(&self.cfg, tab_n, self.owner.is_some())?;
+        // Cosmetic: a page that refuses it still shows.
+        drop(p.no_overscroll());
         self.tab = Some(p.tab.id.clone());
         self.page = Some(p);
         Ok(())
@@ -622,12 +814,14 @@ impl View {
             return octant_stream_size(c, r, self.raw_frames);
         }
         let viewport = ((c as f64 * self.cells.w / self.cells.dpr) as u32, (r as f64 * self.cells.h / self.cells.dpr) as u32);
+        // The page still lays out at the pane's CSS size; only the frames get fewer pixels.
+        let dpr = self.cfg.view_resolution.map_or(self.cells.dpr, |v| v.clamp(0.5, self.cells.dpr.max(0.5)));
         let max_frame = match self.renderer {
-            Renderer::Kitty => ((viewport.0 as f64 * self.cells.dpr) as u32, (viewport.1 as f64 * self.cells.dpr) as u32),
+            Renderer::Kitty => ((viewport.0 as f64 * dpr) as u32, (viewport.1 as f64 * dpr) as u32),
             // Two pixels per cell; 4x that leaves room for box-averaging.
             _ => (c as u32 * 4, r as u32 * 8),
         };
-        StreamSize { viewport, dpr: self.cells.dpr, max_frame, jpeg: self.raw_frames }
+        StreamSize { viewport, dpr, max_frame, jpeg: self.raw_frames }
     }
 
     fn ensure_stream(&mut self) -> R<()> {
@@ -701,8 +895,8 @@ impl View {
     fn field(&self) -> (u16, usize) {
         let cols = Self::size().0 as usize;
         let tag = self.tag().chars().count();
-        // Caps (2), gap, tag, screenshot + window + settings buttons (12), trailing gap.
-        (FIELD_START + 1, cols.saturating_sub(FIELD_START as usize + tag + 16).max(1))
+        // Caps (2), gap, tag, annotate + screenshot + window + settings buttons (16), trailing gap.
+        (FIELD_START + 1, cols.saturating_sub(FIELD_START as usize + tag + 20).max(1))
     }
 
     fn header(&self) -> (Vec<u8>, Vec<Hit>, Vec<Slot>) {
@@ -757,6 +951,7 @@ impl View {
         l.text(self.tag(), p.dim, p.bar);
         // Send screenshot, plus the window button: the only way to pop Chrome out.
         // Tabs, page/selection sends and quit stay on their ctrl+ keys.
+        l.button(Icon::Annotate, Act::Annotate);
         l.button(Icon::Camera, Act::Screenshot);
         l.button(Icon::Window, Act::Mode);
         l.button(Icon::Settings, Act::Settings);
@@ -794,6 +989,8 @@ impl View {
             Act::TabNext => "Next tab",
             Act::SendPage => "Send page to agent",
             Act::SendSelection => "Send selection to agent",
+            Act::Annotate if self.annotating.is_some() => "Send annotations to agent (Esc in the page cancels)",
+            Act::Annotate => "Annotate: click elements, write notes, send them to the agent",
             Act::Screenshot => "Send screenshot to agent",
             Act::Mode if self.mode == Mode::Headed => "Run headless",
             Act::Mode => "Open in a window",
@@ -926,6 +1123,15 @@ impl View {
         (col < c && y < r).then(|| ((col as f64 + 0.5) / c as f64 * w, (y as f64 + 0.5) / r as f64 * h))
     }
 
+    /// Terminal device pixel -> page CSS px, if it's on the frame. The image spans its
+    /// image columns across and its rows down (herdr places images on whole cells).
+    fn px_to_page(&self, px: f64, py: f64) -> Option<(f64, f64)> {
+        let (w, h, c, r) = self.frame?;
+        let fw = self.cells.img_cols(c) as f64 * self.cells.img_w;
+        let (fx, fy) = (px / fw, (py - PAGE_TOP as f64 * self.cells.h) / (r as f64 * self.cells.h));
+        ((0.0..1.0).contains(&fx) && (0.0..1.0).contains(&fy)).then_some((fx * w, fy * h))
+    }
+
     fn navigate(&mut self, url: &str) {
         if let Some(p) = self.page.as_mut() {
             match p.navigate(url) {
@@ -950,14 +1156,47 @@ impl View {
         self.refresh_header();
     }
 
-    fn mouse(&mut self, kind: &str, x: f64, y: f64, buttons: u8, clicks: u8, wheel: f64) -> R<()> {
+    /// One mouse event to the page: `button` is the one that changed (or is dragging),
+    /// `buttons` all held after it, `mods` CDP's modifier bits.
+    fn mouse(&mut self, kind: &str, (x, y): (f64, f64), button: &str, buttons: u8, clicks: u8, mods: u8) -> R<()> {
         let Some(p) = self.page.as_mut() else { return Ok(()) };
-        let mut params = json!({ "type": kind, "x": x, "y": y, "button": if buttons > 0 || kind != "mouseMoved" { "left" } else { "none" }, "buttons": buttons, "clickCount": clicks });
-        if kind == "mouseWheel" {
-            params = json!({ "type": kind, "x": x, "y": y, "deltaX": 0, "deltaY": wheel });
-        }
+        let params = json!({ "type": kind, "x": x, "y": y, "button": button, "buttons": buttons, "clickCount": clicks, "modifiers": mods });
         let sid = p.session.clone();
-        p.cdp.call("Input.dispatchMouseEvent", params, Some(&sid))?;
+        if kind == "mouseMoved" {
+            // Don't wait for Chrome to handle each move; later calls skip the replies.
+            p.cdp.send("Input.dispatchMouseEvent", params, Some(&sid))?;
+        } else {
+            p.cdp.call("Input.dispatchMouseEvent", params, Some(&sid))?;
+        }
+        Ok(())
+    }
+
+    fn flush_move(&mut self) -> R<()> {
+        match self.pending_move.take() {
+            Some((x, y, held, button, mods)) => self.mouse("mouseMoved", (x, y), button, held, 0, mods),
+            None => Ok(()),
+        }
+    }
+
+    /// Hand the page its next slice of pending scroll: about a third of what's left each
+    /// frame, so a notch plays out over ~150 ms and a flick from a trackpad stays a flick.
+    fn wheel_step(&mut self) -> R<()> {
+        let Some(w) = self.wheel.as_mut() else { return Ok(()) };
+        if w.last.elapsed() < WHEEL_FRAME {
+            return Ok(());
+        }
+        w.last = Instant::now();
+        let slice = |left: f64| if left.abs() <= 4.0 { left } else { (left * 0.35).clamp(-400.0, 400.0).round() };
+        let (dx, dy) = (slice(w.dx), slice(w.dy));
+        w.dx -= dx;
+        w.dy -= dy;
+        let params = json!({ "type": "mouseWheel", "x": w.x, "y": w.y, "deltaX": dx, "deltaY": dy, "modifiers": w.mods });
+        if w.dx == 0.0 && w.dy == 0.0 {
+            self.wheel = None;
+        }
+        let Some(p) = self.page.as_mut() else { return Ok(()) };
+        let sid = p.session.clone();
+        p.cdp.send("Input.dispatchMouseEvent", params, Some(&sid))?;
         Ok(())
     }
 
@@ -1028,10 +1267,7 @@ impl View {
         };
         self.say(format!("sending {label}…"));
         let _ = self.draw_chrome();
-        // A view opened beside an agent sends to that agent (never to a plain shell).
-        let host = crate::host::host();
-        let agent =
-            self.owner.clone().filter(|o| crate::host::agents(host).is_ok_and(|(list, _)| list.iter().any(|a| &a.id == o || &a.pane_id == o)));
+        let agent = self.owner_agent();
         // Without an owner the view may show any tab; send that one.
         let tab = match (&self.owner, &self.tab) {
             (None, Some(id)) => Cdp::connect(&chrome::ensure(&self.cfg).unwrap_or_default())
@@ -1044,6 +1280,33 @@ impl View {
             Ok(t) => self.say(format!("✓ sent {label} to {t}")),
             Err(e) => self.say(format!("error: {e}")),
         }
+    }
+
+    /// A view opened beside an agent sends to that agent (never to a plain shell).
+    fn owner_agent(&self) -> Option<String> {
+        let host = crate::host::host();
+        self.owner.clone().filter(|o| crate::host::agents(host).is_ok_and(|(list, _)| list.iter().any(|a| &a.id == o || &a.pane_id == o)))
+    }
+
+    /// Start annotate mode in the shown tab; pressed again while it runs, send the notes.
+    fn annotate(&mut self) {
+        if let Some(ctl) = &self.annotating {
+            let _ = ctl.send(crate::annotate::Ctl::Send);
+            self.say("sending annotations…");
+            return;
+        }
+        let Some(tab) = self.page.as_ref().map(|p| p.tab.id.clone()) else {
+            self.say("no page to annotate yet");
+            return;
+        };
+        let (ctl, rx) = mpsc::channel();
+        self.annotating = Some(ctl);
+        let (cfg, agent, tx) = (self.cfg.clone(), self.owner_agent(), self.tx.clone());
+        std::thread::spawn(move || {
+            let msg = crate::annotate::run(&cfg, &tab, agent.as_deref(), rx).unwrap_or_else(|e| format!("error: {e}"));
+            let _ = tx.send(Msg::Annotated(msg));
+        });
+        self.say("annotate: click elements and write a note on each; ✎ or ctrl-a sends, Esc cancels");
     }
 
     /// The settings dialog is a herdr desktop mod; elsewhere, point at the commands.
@@ -1087,6 +1350,7 @@ impl View {
             Act::TabNext => self.switch_tab(1)?,
             Act::SendPage => self.send(SendKind::Page),
             Act::SendSelection => self.send(SendKind::Selection),
+            Act::Annotate => self.annotate(),
             Act::Screenshot => self.send(SendKind::Screenshot),
             Act::Mode => self.toggle_mode()?,
             Act::Settings => self.open_settings(),
@@ -1124,6 +1388,7 @@ impl View {
                 'g' => Act::SendPage,
                 's' => Act::SendSelection,
                 'x' => Act::Screenshot,
+                'a' => Act::Annotate,
                 'e' => Act::Mode,
                 _ => {
                     self.key(k)?;
@@ -1137,7 +1402,13 @@ impl View {
     }
 
     /// Returns false to quit.
-    fn on_mouse(&mut self, m: event::MouseEvent) -> R<bool> {
+    fn on_mouse(&mut self, mut m: event::MouseEvent) -> R<bool> {
+        let mut exact = None;
+        if self.pixel_mouse {
+            let (px, py) = (m.column as f64, m.row as f64);
+            (m.column, m.row) = ((px / self.cells.w) as u16, (py / self.cells.h) as u16);
+            exact = Some((px, py));
+        }
         // The spacer row under the address bar belongs to the chrome too.
         let on_chrome = m.row < PAGE_TOP;
         if matches!(m.kind, MouseEventKind::Moved | MouseEventKind::Drag(_)) {
@@ -1173,18 +1444,53 @@ impl View {
         if matches!(m.kind, MouseEventKind::Down(_)) {
             self.url_input = None; // clicking the page leaves the address bar
         }
-        let Some((x, y)) = self.to_page(m.column, m.row) else { return Ok(true) };
+        let at = match exact {
+            Some((px, py)) => self.px_to_page(px, py),
+            None => self.to_page(m.column, m.row),
+        };
+        let Some((x, y)) = at else { return Ok(true) };
+        let mods = cdp_modifiers(m.modifiers);
         match m.kind {
-            MouseEventKind::Down(MouseButton::Left) => {
-                self.mouse("mouseMoved", x, y, 0, 0, 0.0)?;
-                self.mouse("mousePressed", x, y, 1, clicks, 0.0)?;
+            MouseEventKind::Drag(b) => {
+                self.pending_move = Some((x, y, self.held | button_bit(b), button_name(b), mods));
+                return Ok(true);
             }
-            MouseEventKind::Up(MouseButton::Left) => self.mouse("mouseReleased", x, y, 0, 1, 0.0)?,
-            MouseEventKind::Drag(MouseButton::Left) => self.mouse("mouseMoved", x, y, 1, 0, 0.0)?,
-            MouseEventKind::ScrollDown | MouseEventKind::ScrollUp => {
-                let d = if m.kind == MouseEventKind::ScrollDown { 120.0 } else { -120.0 };
-                let sum = self.wheel.map_or(0.0, |w| w.2);
-                self.wheel = Some((x, y, sum + d));
+            // Hover, so the page's :hover styles and the annotate highlight follow the mouse.
+            MouseEventKind::Moved => {
+                self.pending_move = Some((x, y, 0, "none", mods));
+                return Ok(true);
+            }
+            _ => self.flush_move()?,
+        }
+        match m.kind {
+            MouseEventKind::Down(b) => {
+                let n = if b == MouseButton::Left { clicks } else { 1 };
+                self.mouse("mouseMoved", (x, y), "none", self.held, 0, mods)?;
+                self.held |= button_bit(b);
+                self.mouse("mousePressed", (x, y), button_name(b), self.held, n, mods)?;
+            }
+            MouseEventKind::Up(b) => {
+                self.held &= !button_bit(b);
+                self.mouse("mouseReleased", (x, y), button_name(b), self.held, 1, mods)?;
+            }
+            MouseEventKind::ScrollDown | MouseEventKind::ScrollUp | MouseEventKind::ScrollLeft | MouseEventKind::ScrollRight => {
+                let (dx, dy) = match m.kind {
+                    MouseEventKind::ScrollDown => (0.0, WHEEL_NOTCH),
+                    MouseEventKind::ScrollUp => (0.0, -WHEEL_NOTCH),
+                    MouseEventKind::ScrollRight => (WHEEL_NOTCH, 0.0),
+                    _ => (-WHEEL_NOTCH, 0.0),
+                };
+                let w = self.wheel.get_or_insert(Wheel { x, y, dx: 0.0, dy: 0.0, mods, last: Instant::now() - WHEEL_FRAME });
+                // Turning the wheel the other way stops what's left, as a real wheel does.
+                if w.dy * dy < 0.0 {
+                    w.dy = 0.0;
+                }
+                if w.dx * dx < 0.0 {
+                    w.dx = 0.0;
+                }
+                (w.x, w.y, w.mods) = (x, y, mods);
+                w.dx += dx;
+                w.dy += dy;
             }
             _ => {}
         }
@@ -1202,6 +1508,7 @@ pub fn run(cfg: Config) -> R<()> {
         cells,
         renderer,
         raw_frames: renderer == Renderer::Kitty && std::env::var_os("HC_TERMINAL_ID").is_some(),
+        pixel_mouse: pixel_mouse(),
         // Only an explicit --owner: the view's own terminal isn't an agent worth a tab.
         owner: page::OWNER.get().cloned(),
         tab: None,
@@ -1219,6 +1526,8 @@ pub fn run(cfg: Config) -> R<()> {
         hits: Vec::new(),
         hover: None,
         wheel: None,
+        held: 0,
+        pending_move: None,
         url: String::new(),
         title: "starting browser…".into(),
         tabs: (0, 0),
@@ -1227,10 +1536,19 @@ pub fn run(cfg: Config) -> R<()> {
         message_at: Instant::now(),
         url_input: None,
         last_click: (Instant::now(), u16::MAX, u16::MAX, 0),
+        annotating: None,
     };
     if v.renderer == Renderer::Kitty {
         let _ = v.upload_icons();
     }
+    let input = v.tx.clone();
+    std::thread::spawn(move || {
+        while let Ok(e) = event::read() {
+            if input.send(Msg::Input(e)).is_err() {
+                break;
+            }
+        }
+    });
     let result = event_loop(&mut v, &rx);
     // Let the writer finish before the terminal is restored, so output doesn't interleave.
     drop(v);
@@ -1270,35 +1588,51 @@ fn event_loop(v: &mut View, rx: &Receiver<Msg>) -> R<()> {
             }
             v.draw_chrome()?;
         }
-        let mut latest = None;
-        while let Ok(m) = rx.try_recv() {
-            match m {
-                Msg::Frame { data, w, h } => latest = Some((data, w, h)),
+        // Sleep until a frame, input or the next tick: a frame is drawn as soon as it lands.
+        if let Err(e) = v.wheel_step() {
+            v.say(format!("error: {e}"));
+        }
+        let mut wait = Duration::from_secs(1).saturating_sub(last_tick.elapsed()).max(Duration::from_millis(1));
+        if v.wheel.is_some() {
+            wait = wait.min(WHEEL_FRAME);
+        }
+        let first = match rx.recv_timeout(wait) {
+            Ok(m) => m,
+            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
+        };
+        // Take everything already queued: frames collapse to the newest, a fast scroll to
+        // one wheel event and a fast drag to one move.
+        let (mut latest, mut input) = (None, false);
+        for m in std::iter::once(first).chain(std::iter::from_fn(|| rx.try_recv().ok())) {
+            let res = match m {
+                Msg::Frame { data, w, h } => {
+                    latest = Some((data, w, h));
+                    Ok(true)
+                }
                 Msg::Gone(e) => {
                     v.reset();
                     v.say(format!("view lost: {e}; reattaching"));
-                }
-            }
-        }
-        if let Some((data, w, h)) = latest
-            && let Err(e) = v.draw_frame(&data, w, h)
-        {
-            v.say(format!("error: {e}"));
-        }
-        if !event::poll(Duration::from_millis(30))? {
-            continue;
-        }
-        // Take everything already queued, so a fast scroll becomes one wheel event.
-        loop {
-            let res = match event::read()? {
-                Event::Key(k) if k.kind == KeyEventKind::Press => v.on_key(k),
-                Event::Mouse(m) => v.on_mouse(m),
-                Event::Resize(..) => {
-                    // relayout_if_resized repaints; the tick restarts the stream at the new size.
-                    last_tick = Instant::now() - Duration::from_secs(10);
                     Ok(true)
                 }
-                _ => Ok(true),
+                Msg::Annotated(m) => {
+                    v.annotating = None;
+                    v.say(m);
+                    Ok(true)
+                }
+                Msg::Input(ev) => {
+                    input = true;
+                    match ev {
+                        Event::Key(k) if k.kind == KeyEventKind::Press => v.flush_move().and_then(|_| v.on_key(k)),
+                        Event::Mouse(m) => v.on_mouse(m),
+                        Event::Resize(..) => {
+                            // relayout_if_resized repaints; the tick restarts the stream at the new size.
+                            last_tick = Instant::now() - Duration::from_secs(10);
+                            Ok(true)
+                        }
+                        _ => Ok(true),
+                    }
+                }
             };
             match res {
                 Ok(false) => return Ok(()),
@@ -1308,14 +1642,20 @@ fn event_loop(v: &mut View, rx: &Receiver<Msg>) -> R<()> {
                     v.reset();
                 }
             }
-            if !event::poll(Duration::ZERO)? {
-                break;
-            }
         }
-        if let Some((x, y, d)) = v.wheel.take()
-            && let Err(e) = v.mouse("mouseWheel", x, y, 0, 0, d)
+        if let Err(e) = v.flush_move() {
+            v.say(format!("error: {e}"));
+        }
+        if let Err(e) = v.wheel_step() {
+            v.say(format!("error: {e}"));
+        }
+        if let Some((data, w, h)) = latest
+            && let Err(e) = v.draw_frame(&data, w, h)
         {
             v.say(format!("error: {e}"));
+        }
+        if !input {
+            continue;
         }
         v.draw_chrome()?;
     }

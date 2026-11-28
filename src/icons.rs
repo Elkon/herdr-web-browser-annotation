@@ -11,12 +11,13 @@ pub enum Icon {
     Back,
     Forward,
     Reload,
+    Annotate,
     Camera,
     Window,
     Settings,
 }
 
-pub const ALL: [Icon; 6] = [Icon::Back, Icon::Forward, Icon::Reload, Icon::Camera, Icon::Window, Icon::Settings];
+pub const ALL: [Icon; 7] = [Icon::Back, Icon::Forward, Icon::Reload, Icon::Annotate, Icon::Camera, Icon::Window, Icon::Settings];
 
 impl Icon {
     fn body(self) -> &'static str {
@@ -24,6 +25,7 @@ impl Icon {
             Icon::Back => r#"<path d="M19 12H5"/><path d="m12 19-7-7 7-7"/>"#,
             Icon::Forward => r#"<path d="M5 12h14"/><path d="m12 5 7 7-7 7"/>"#,
             Icon::Reload => r#"<path d="M20 12a8 8 0 1 1-2.35-5.65"/><path d="M20 4v5h-5"/>"#,
+            Icon::Annotate => r#"<path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/>"#,
             Icon::Camera => r#"<path d="M4 8.5h3l1.8-2.5h6.4L17 8.5h3V19H4z"/><circle cx="12" cy="13.5" r="3.2"/>"#,
             Icon::Window => r#"<rect x="3" y="4.5" width="18" height="15" rx="2.5"/><path d="M3 9h18"/>"#,
             Icon::Settings => {
@@ -38,6 +40,7 @@ impl Icon {
             Icon::Back => "←",
             Icon::Forward => "→",
             Icon::Reload => "↻",
+            Icon::Annotate => "✎",
             Icon::Camera => "◉",
             Icon::Window => "◐",
             Icon::Settings => "⚙",

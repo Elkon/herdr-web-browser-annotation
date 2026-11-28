@@ -6,6 +6,7 @@ const MENUS = [
   ["page", "Send page to herdr agent", ["page"]],
   ["link", "Send link to herdr agent", ["link"]],
   ["screenshot", "Send screenshot to herdr agent", ["page", "selection", "link", "image"]],
+  ["annotate", "Annotate elements for herdr agent…", ["page", "selection", "link", "image"]],
 ];
 
 chrome.contextMenus.removeAll(() => {
@@ -42,5 +43,42 @@ async function send(kind, tab, info = {}) {
   }
 }
 
-chrome.contextMenus.onClicked.addListener((info, tab) => send(info.menuItemId, tab, info));
+// Annotate mode: annotate.js runs in this extension's isolated world and messages back
+// when the user presses Send; then the tab is captured with its numbered markers.
+async function annotate(tab) {
+  try {
+    await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ["annotate.js"] });
+  } catch (e) {
+    badge(tab.id, false, e?.message ?? String(e));
+  }
+}
+
+chrome.runtime.onMessage.addListener((msg, sender) => {
+  const v = msg?.herdrAnnotate;
+  if (!v || sender.id !== chrome.runtime.id || !sender.tab || v.cancelled) return;
+  const tab = sender.tab;
+  (async () => {
+    let data_url;
+    try {
+      await new Promise((r) => setTimeout(r, 150)); // let the page repaint without the toolbar
+      data_url = await chrome.tabs.captureVisibleTab(tab.windowId, { format: "png" });
+    } catch {}
+    try {
+      await chrome.scripting.executeScript({ target: { tabId: tab.id }, func: () => globalThis.__hbAnn && globalThis.__hbAnn.cleanup() });
+    } catch {}
+    try {
+      const res = await chrome.runtime.sendNativeMessage(HOST, { kind: "annotations", url: v.url, title: v.title, annotation: v, data_url });
+      badge(tab.id, res?.ok, res?.error);
+    } catch (e) {
+      badge(tab.id, false, e?.message ?? String(e));
+    }
+  })();
+});
+
+chrome.commands.onCommand.addListener((command, tab) => {
+  if (command === "annotate" && tab) annotate(tab);
+});
+
+chrome.contextMenus.onClicked.addListener((info, tab) =>
+  info.menuItemId === "annotate" ? annotate(tab) : send(info.menuItemId, tab, info));
 chrome.action.onClicked.addListener((tab) => send("page", tab));

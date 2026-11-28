@@ -2,7 +2,7 @@
 //! Wire format: 4-byte native-endian (little on our targets) length, then UTF-8 JSON.
 
 use crate::R;
-use crate::agent::{self, deliver, save_shot_in, screenshot_prompt, wrap};
+use crate::agent::{self, deliver, readable_shot, save_shot_in, screenshot_prompt, wrap};
 use crate::state::Config;
 use base64::Engine;
 use serde::Deserialize;
@@ -43,6 +43,7 @@ enum Kind {
     Page,
     Link,
     Screenshot,
+    Annotations,
 }
 
 #[derive(Debug, Deserialize)]
@@ -55,17 +56,36 @@ struct Request {
     text: Option<String>,
     #[serde(default)]
     data_url: Option<String>,
+    /// For `annotations`: annotate.js's result (`{url, title, viewport, items}`).
+    #[serde(default)]
+    annotation: Option<Value>,
+}
+
+fn png_of(data_url: Option<&str>) -> R<Vec<u8>> {
+    let data = data_url.and_then(|d| d.strip_prefix("data:image/png;base64,")).ok_or("screenshot without PNG data")?;
+    Ok(base64::engine::general_purpose::STANDARD.decode(data)?)
 }
 
 fn handle(msg: Value, cfg: &Config) -> R<String> {
     let req: Request = serde_json::from_value(msg).map_err(|e| format!("bad request from extension: {e}"))?;
     let (label, text, chars) = match req.kind {
+        Kind::Annotations => {
+            let v = req.annotation.ok_or("annotations without data")?;
+            if v["items"].as_array().is_none_or(Vec::is_empty) {
+                return Err("no annotations to send".into());
+            }
+            // The screenshot is optional: a failed capture still sends the notes.
+            let png = png_of(req.data_url.as_deref()).ok();
+            let (host, target) = agent::resolve_target(None, cfg)?;
+            agent::send_annotations(host, &target, &v, png.as_deref(), cfg)?;
+            return Ok(target);
+        }
         Kind::Screenshot => {
-            let data = req.data_url.as_deref().and_then(|d| d.strip_prefix("data:image/png;base64,")).ok_or("screenshot without PNG data")?;
-            let png = base64::engine::general_purpose::STANDARD.decode(data)?;
-            let path = save_shot_in(&agent::shots_dir(), &png)?;
-            let t = screenshot_prompt(&req.url, &path);
-            ("screenshot", t.clone(), t.chars().count())
+            let path = save_shot_in(&agent::shots_dir(), &png_of(req.data_url.as_deref())?)?;
+            let (host, target) = agent::resolve_target(None, cfg)?;
+            let t = screenshot_prompt(&req.url, &readable_shot(host, &target, &path)?);
+            deliver(host, &target, "screenshot", &t, t.chars().count(), cfg)?;
+            return Ok(target);
         }
         kind => {
             let body = req.text.unwrap_or_default();
@@ -81,7 +101,7 @@ fn handle(msg: Value, cfg: &Config) -> R<String> {
         }
     };
     let (host, target) = agent::resolve_target(None, cfg)?;
-    deliver(host, &target, label, &text, chars)?;
+    deliver(host, &target, label, &text, chars, cfg)?;
     Ok(target)
 }
 
