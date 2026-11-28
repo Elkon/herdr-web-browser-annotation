@@ -1,5 +1,26 @@
 # Changelog
 
+## [1.5.0](https://github.com/Elkon/herdr-web-browser/compare/v1.4.1...v1.5.0) (2026-11-28)
+
+First release of this fork.
+
+### Features
+
+* annotate mode (pencil in the view, `Ctrl-A`; right-click menu and `Alt+Shift+A` in a Chrome window): mark elements, box an area (sent as its own cropped screenshot too), draw arrows (the element at the head is recorded) or draw freehand, write a note on each, then send it all with a screenshot of the marks to an agent
+* `herdr-web-browser annotate [--agent T]`: the same from the CLI
+* on herdr desktop for macOS, sends are pasted into the agent's input without pressing Enter, and the agent is shown, so you can add to them (`submit_sends = true` sends at once)
+* screenshots and annotations reach agents on other machines (`hc put`)
+* `view_resolution` setting: fewer frame pixels for a smoother view on big panes
+* live view: every mouse button (middle, right), modifiers with clicks and the wheel, hover, horizontal scroll
+
+### Bug Fixes
+
+* live view: frames are drawn as soon as they arrive and input is read on its own thread; encoding and writing are pipelined
+* live view: pixel-precise mouse in herdr desktop (SGR-Pixels), drags coalesced and sent without waiting
+* live view: a wheel notch glides over ~150 ms instead of jumping
+* live view: no rubber-band bounce past the ends of the page or of panels that scroll on their own
+* annotate works on pages whose CSP forbids inline styles
+
 ## [1.4.1](https://github.com/MattJColes/herdr-web-browser/compare/v1.4.0...v1.4.1) (2026-11-27)
 
 
