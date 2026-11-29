@@ -78,7 +78,7 @@ pub fn run(cfg: &Config, tab: &str, agent_flag: Option<&str>, ctl: Receiver<Ctl>
     }
     // Let the page repaint without the toolbar, capture it with the markers, then clean up.
     sleep(Duration::from_millis(200));
-    let png = p.screenshot();
+    let png = p.screenshot(false);
     drop(p.cdp.call("Runtime.evaluate", json!({ "expression": "globalThis.__hbAnn && globalThis.__hbAnn.cleanup()", "contextId": ctx }), Some(&sid)));
     drop(p);
     let (host, target) = agent::resolve_target(agent_flag, cfg)?;

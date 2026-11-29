@@ -309,7 +309,7 @@ pub fn send_from_browser(kind: SendKind, tab: Option<usize>, agent: Option<&str>
         }
         SendKind::Screenshot => {
             // The path depends on where the agent runs, so the text is made once it's known.
-            let path = save_shot_in(&shots_dir(), &p.screenshot()?)?;
+            let path = save_shot_in(&shots_dir(), &p.screenshot(false)?)?;
             ("screenshot", path.display().to_string(), 0)
         }
     };
