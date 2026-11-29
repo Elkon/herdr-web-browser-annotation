@@ -5,7 +5,7 @@
 
 id = "herdr-web-browser"
 name = "herdr-web-browser-annotation"
-version = "1.5.1" # x-release-please-version
+version = "1.6.0" # x-release-please-version
 description = "A web browser beside your coding agent, with annotations: mark elements, boxes, arrows and drawings on the page and send them with screenshots. Previews, page debugging (console, network) and screenshots for agents; ctrl-click localhost links to open them here."
 min_herdr_version = "0.9.0"
 platforms = ["macos", "linux", "windows"]

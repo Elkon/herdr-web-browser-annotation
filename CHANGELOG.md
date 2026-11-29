@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.6.0](https://github.com/Elkon/herdr-web-browser-annotation/compare/v1.5.1...v1.6.0) (2026-11-29)
+
+### Features
+
+* merged upstream [#42](https://github.com/MattJColes/herdr-web-browser/pull/42): search typed text from the address bar, go forward, full-page screenshots and PDFs (annotate keeps viewport screenshots so area crops line up)
+
 ## [1.5.1](https://github.com/Elkon/herdr-web-browser-annotation/compare/v1.5.0...v1.5.1) (2026-11-28)
 
 ### Features
